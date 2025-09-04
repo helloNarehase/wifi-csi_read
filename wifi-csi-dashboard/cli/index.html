@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>실시간 CSI 스펙트로그램</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Tailwind CSS와 함께 사용할 사용자 정의 스타일 */
+        html, body {
+            height: 100%;
+            overflow: hidden; /* 스크롤바 숨기기 */
+        }
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #111827; /* 다크 모드 배경색 */
+            color: #e5e7eb; /* 밝은 텍스트 색상 */
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 1rem;
+        }
+        #spectrogramCanvas {
+            border: 1px solid #374151; /* 캔버스 테두리 */
+            border-radius: 0.5rem; /* 둥근 모서리 */
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+        .color-bar {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 0.5rem;
+            margin-top: 1rem;
+        }
+        .gradient-bar {
+            width: 200px;
+            height: 20px;
+            background: linear-gradient(to right, #0000ff, #00ffff, #00ff00, #ffff00, #ff0000);
+            border-radius: 0.25rem;
+            border: 1px solid #4b5563;
+        }
+    </style>
+    <link rel="stylesheet" href="https://rsms.me/inter/inter.css">
+</head>
+<body class="bg-gray-900 text-gray-200">
+
+    <div class="w-full max-w-7xl text-center">
+        <h1 class="text-3xl font-bold mb-2 text-white">실시간 Wi-Fi CSI 스펙트로그램</h1>
+        <p id="status" class="text-gray-400 mb-4">ESP32에서 CSI 데이터 수신 대기 중...</p>
+    </div>
+
+    <!-- 스펙트로그램을 그릴 캔버스 -->
+    <canvas id="spectrogramCanvas" width="1200" height="400"></canvas>
+
+    <!-- 색상 범례 -->
+    <div class="color-bar">
+        <span>낮음</span>
+        <div class="gradient-bar"></div>
+        <span>높음</span>
+    </div>
+
+    <script>
+        // DOM 요소 가져오기
+        const canvas = document.getElementById('spectrogramCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusEl = document.getElementById('status');
+
+        // 스펙트로그램 설정
+        const MAX_MAGNITUDE = 30; // 진폭의 최대값 (데이터에 따라 조정 가능)
+        const MIN_MAGNITUDE = 0;  // 진폭의 최소값
+
+        let isFetching = true; // 데이터 가져오기 상태 플래그
+
+        /**
+         * 값(진폭)을 Heatmap 색상으로 변환하는 함수
+         * @param {number} value - 변환할 값 (e.g., 진폭)
+         * @param {number} min - 최소값
+         * @param {number} max - 최대값
+         * @returns {string} - 'hsl(h, s, l)' 형태의 색상 문자열
+         */
+        function getHeatmapColor(value, min, max) {
+            // 값을 0과 1 사이로 정규화
+            const normalized = Math.max(0, Math.min(1, (value - min) / (max - min)));
+            
+            // HSL 색상 모델에서 Hue(색상) 값을 계산 (파랑 -> 초록 -> 빨강)
+            // 240은 파랑, 0은 빨강. 정규화된 값을 반전시켜 낮은 값이 파랑이 되게 함
+            const hue = (1.0 - normalized) * 240;
+            return `hsl(${hue}, 100%, 50%)`;
+        }
+
+        /**
+         * 캔버스를 초기 상태로 설정하는 함수
+         */
+        function initializeCanvas() {
+            ctx.fillStyle = '#111827'; // 배경색
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            statusEl.textContent = '서버에 연결 중...';
+        }
+
+        /**
+         * 서버로부터 CSI 진폭 데이터를 가져와서 스펙트로그램을 업데이트하는 함수
+         */
+        async function fetchDataAndUpdate() {
+            if (!isFetching) return;
+
+            try {
+                const response = await fetch('/mag');
+
+                if (!response.ok) {
+                    throw new Error(`서버 응답 오류: ${response.status} ${response.statusText}`);
+                }
+
+                const magnitudes = await response.json();
+
+                if (!magnitudes || magnitudes.length === 0) {
+                    return; // 데이터가 없으면 아무것도 하지 않음
+                }
+                
+                // 처음 데이터를 받으면 상태 메시지 변경
+                if (statusEl.textContent !== '데이터 수신 중') {
+                    statusEl.textContent = '데이터 수신 중';
+                }
+
+                updateSpectrogram(magnitudes);
+
+            } catch (error) {
+                console.error('데이터를 가져오는 데 실패했습니다:', error);
+                statusEl.textContent = '서버 연결 실패. Go 프로그램이 실행 중인지 확인하세요.';
+                isFetching = false; // 오류 발생 시 더 이상 요청하지 않음
+            }
+        }
+
+        /**
+         * 데이터를 시각화하기 전에 변환하는 함수 (e.g., log scale)
+         * @param {number[]} data - 원본 데이터 배열
+         * @returns {number[]} - 변환된 데이터 배열
+         */
+        function collateData(data) {
+            // TODO: 필요에 따라 log-scale, bias 등을 적용
+            return data.map(value => value);
+        }
+
+        /**
+         * 새로운 데이터로 스펙트로그램을 업데이트하는 함수
+         * @param {number[]} newData - 서버에서 받은 새로운 진폭 데이터 배열
+         */
+        function updateSpectrogram(newData) {
+            const numSubcarriers = newData.length;
+            if (numSubcarriers === 0) return;
+
+            // 데이터 변환 단계 추가
+            const collatedData = collateData(newData);
+
+            const cellHeight = canvas.height / numSubcarriers;
+            const barWidth = 5; // 막대의 너비를 5로 설정
+
+            // 1. 현재 캔버스 내용을 왼쪽으로 barWidth만큼 이동
+            ctx.drawImage(canvas, barWidth, 0, canvas.width - barWidth, canvas.height, 0, 0, canvas.width - barWidth, canvas.height);
+
+            // 2. 가장 오른쪽에 새로운 데이터 열을 그림
+            const x = canvas.width - barWidth;
+            for (let i = 0; i < numSubcarriers; i++) {
+                const magnitude = collatedData[i]; // 변환된 데이터 사용
+                const y = i * cellHeight;
+
+                // 진폭 값에 따라 색상 결정
+                ctx.fillStyle = getHeatmapColor(magnitude, MIN_MAGNITUDE, MAX_MAGNITUDE);
+                
+                // 해당 위치에 사각형을 그림
+                ctx.fillRect(x, y, barWidth, Math.ceil(cellHeight));
+            }
+        }
+        
+        /**
+         * 브라우저 창 크기가 변경될 때 캔버스 크기를 조정하는 함수
+         */
+        function resizeCanvas() {
+            const container = canvas.parentElement;
+            // 부모 컨테이너 너비에 맞추되, 최대 1200px을 넘지 않도록 설정
+            const newWidth = Math.min(container.clientWidth, 1200);
+            if (canvas.width !== newWidth) {
+                canvas.width = newWidth;
+                initializeCanvas(); // 리사이즈 후 캔버스 초기화
+            }
+        }
+
+        // --- 메인 실행 로직 ---
+        window.addEventListener('resize', resizeCanvas);
+        
+        // 페이지 로드 시 초기화
+        resizeCanvas();
+        initializeCanvas();
+        
+        // 100ms마다 주기적으로 데이터를 가져와서 스펙트로그램 업데이트
+        setInterval(fetchDataAndUpdate, 100);
+
+    </script>
+</body>
+</html>
+
